@@ -7,7 +7,7 @@ import {
 import { formatINR } from "../utils/format";
 
 export default function DashboardPage() {
-  const { data, loading, error, refresh } = useAsync(getDashboard);
+  const { data, loading, error, refresh } = useAsync(getDashboard, { refreshInterval: 60000 });
 
   if (loading || !data) return <div className="loading">{error ? `Unable to load dashboard: ${error.message}` : "Loading..."}</div>;
   const { summary, activity, transactions } = data;

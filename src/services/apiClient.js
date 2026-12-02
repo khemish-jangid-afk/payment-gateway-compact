@@ -2,7 +2,7 @@
 // which also makes the app work when the frontend is opened through a DevTunnel.
 const API_BASE_URL = import.meta.env.VITE_API_BASE_URL || "";
 async function request(path, options = {}) {
-  const response = await fetch(`${API_BASE_URL}${path}`, { ...options, headers: { Accept: "application/json", "Content-Type": "application/json", ...(options.headers || {}) } });
+  const response = await fetch(`${API_BASE_URL}${path}`, { cache: "no-store", ...options, headers: { Accept: "application/json", "Content-Type": "application/json", ...(options.headers || {}) } });
   const data = await response.json().catch(() => ({}));
   if (!response.ok) {
     const error = new Error(data.message || "Request failed"); error.details = data; error.status = response.status;

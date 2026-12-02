@@ -79,10 +79,10 @@ export default function PayinPage() {
             ) : (
               rows.map((r) => (
                 <tr key={r.id}>
-                  <td className="muted">{formatDateTime(r.createdAt)}</td>
-                  <td className="mono">{r.orderId}</td>
-                  <td className="right bold">{formatINR(r.amount)}</td>
-                  <td className="right">{formatINR(r.netCredit)}</td>
+                  <td><span className="table-date">{formatDateTime(r.createdAt)}</span></td>
+                  <td><span className="order-ref mono">{r.orderId}</span></td>
+                  <td className="right bold amount-positive">{r.amount == null ? formatINR(r.amount) : <><span className="amount-sign">+</span>{formatINR(r.amount)}</>}</td>
+                  <td className="right amount-positive">{r.netCredit == null ? formatINR(r.netCredit) : <><span className="amount-sign">+</span>{formatINR(r.netCredit)}</>}</td>
                   <td className="mono">{r.utr || "—"}</td>
                   <td><StatusPill status={r.status} /></td>
                   <td className="right"><button className="btn-outline small" onClick={() => setSelectedRow(r)}>VIEW</button></td>

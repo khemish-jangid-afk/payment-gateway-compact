@@ -3,6 +3,64 @@ import { getDashboard as fetchDashboard, getPayinHistory as fetchPayinHistory, g
 import { getSession } from "../pages/LoginPage";
 
 const delay = (ms) => new Promise((res) => setTimeout(res, ms));
+
+const asNumber = (value) => {
+  if (value === null || value === undefined || value === "") return null;
+  const number = Number(value);
+  return Number.isFinite(number) ? number : null;
+};
+
+const responseRows = (response, keys) => {
+  for (const key of keys) {
+    const value = response?.[key];
+    if (Array.isArray(value)) return value;
+    if (value && Array.isArray(value.items)) return value.items;
+    if (value && Array.isArray(value.rows)) return value.rows;
+  }
+  return [];
+};
+
+// DivinePay history responses are paginated. Keep the server-provided totals,
+// but retrieve every page before deriving client-side summaries or exports.
+const getAllPages = async (fetchPage, initial = { page: 1, limit: 100 }) => {
+  const first = await fetchPage(initial);
+  const rows = [...responseRows(first, ["payments", "payouts", "transactions", "data", "history"])]
+    .filter((row) => row && typeof row === "object");
+  const reportedTotal = Number(first.total ?? first.pagination?.total ?? NaN);
+  const reportedLimit = Number(first.limit || first.pagination?.limit || initial.limit || 100);
+  const derivedPages = Number.isFinite(reportedTotal) && reportedLimit > 0 ? Math.ceil(reportedTotal / reportedLimit) : 1;
+  const reportedPages = Number(first.totalPages || first.pagination?.totalPages || 1);
+  const totalPages = Math.max(1, reportedPages, derivedPages);
+  for (let page = 2; page <= totalPages; page += 1) {
+    const next = await fetchPage({ ...initial, page });
+    rows.push(...responseRows(next, ["payments", "payouts", "transactions", "data", "history"]));
+  }
+  const unique = new Map();
+  rows.forEach((row, index) => unique.set(row._id || row.id || row.orderId || `${initial.page}-${index}`, row));
+  return { ...first, rows: [...unique.values()], fetchedPages: totalPages, reportedTotal: Number.isFinite(reportedTotal) ? reportedTotal : null };
+};
+
+const normalizeStatus = (value) => String(value || "pending").toLowerCase();
+const transactionDate = (item) => item.createdAt || item.created_at || item.date || item.transactionDate || item.requestedAt || null;
+const dayKey = (value, timeZone = "Asia/Calcutta") => {
+  if (!value) return null;
+  const date = new Date(value);
+  return Number.isNaN(date.getTime()) ? null : new Intl.DateTimeFormat("en-CA", { timeZone, year: "numeric", month: "2-digit", day: "2-digit" }).format(date);
+};
+const buildActivity = (payins, payouts) => {
+  const grouped = new Map();
+  const add = (rows, type) => rows.forEach((item) => {
+    if (normalizeStatus(item.status) !== "success") return;
+    const date = dayKey(transactionDate(item));
+    if (!date) return;
+    const entry = grouped.get(date) || { date, payin: 0, payout: 0 };
+    const amount = asNumber(type === "payin" ? item.amount : (item.amount ?? item.requestedAmount));
+    if (amount !== null) entry[type] += amount;
+    grouped.set(date, entry);
+  });
+  add(payins, "payin"); add(payouts, "payout");
+  return [...grouped.values()].sort((a, b) => a.date.localeCompare(b.date)).slice(-7);
+};
 // ----- Developer (in-memory store) -----
 const developerStore = {
   apiKey: "",
@@ -25,13 +83,59 @@ const developerSnapshot = () => ({
 
 export const getDashboard = async () => {
   const session = getSession();
-  const response = await fetchDashboard(session?.token);
+  const [response, walletResponse, payinResponse, payoutResponse] = await Promise.all([
+    fetchDashboard(session?.token),
+    getWallet(session?.token),
+    getAllPages((params) => fetchPayinHistory(session?.token, params)),
+    getAllPages((params) => fetchPayoutHistory(session?.token, params)),
+  ]);
   const dashboard = response.dashboard || {};
-  const wallet = dashboard.wallet || {};
+  const wallet = walletResponse.wallet || dashboard.wallet || walletResponse || {};
   const comparison = dashboard.comparison || {};
+  const today = comparison.today || dashboard.today || {};
+  const client = response.client || dashboard.client || session?.client || {};
+  const number = (...values) => {
+    const value = values.find((item) => item !== undefined && item !== null && item !== "");
+    return Number(value || 0);
+  };
+  const nullableNumber = (...values) => {
+    const value = values.find((item) => item !== undefined && item !== null && item !== "");
+    return value === undefined ? null : asNumber(value);
+  };
+  const findField = (object, names) => {
+    if (!object || typeof object !== "object") return undefined;
+    for (const [key, value] of Object.entries(object)) {
+      if (names.includes(key.toLowerCase()) && value !== null && value !== undefined && value !== "") return value;
+      if (value && typeof value === "object") { const nested = findField(value, names); if (nested !== undefined) return nested; }
+    }
+    return undefined;
+  };
+  const payinRows = payinResponse.rows;
+  const payoutRows = payoutResponse.rows;
+  const todayKey = dayKey(new Date().toISOString());
+  const payinsToday = payinRows.filter((item) => dayKey(transactionDate(item)) === todayKey && normalizeStatus(item.status) === "success").reduce((sum, item) => sum + (asNumber(item.amount) || 0), 0);
+  const payoutsToday = payoutRows.filter((item) => dayKey(transactionDate(item)) === todayKey && normalizeStatus(item.status) === "success").reduce((sum, item) => sum + (asNumber(item.amount ?? item.requestedAmount) || 0), 0);
+  // The inspected DivinePay dashboard and wallet responses do not expose a
+  // payout-limit field. Do not use login/session settings as a substitute.
+  const payoutLimit = nullableNumber(
+    findField(response, ["payoutlimit", "payout_limit", "payoutlimitamount"]),
+    findField(walletResponse, ["payoutlimit", "payout_limit", "payoutlimitamount"]),
+  );
+  const normalizePoint = (point, index, type) => ({
+    date: point.date || point.day || point.label || point.createdAt || point.created_at || `Day ${index + 1}`,
+    payin: number(point.payin, point.payIn, point.payinAmount, point.payInAmount, type === "payin" ? point.amount : undefined),
+    payout: number(point.payout, point.payOut, point.payoutAmount, point.payOutAmount, type === "payout" ? point.amount : undefined),
+  });
+  const payinPoints = dashboard.graphs?.payinLast7Days || dashboard.graphs?.payInLast7Days || dashboard.graphs?.payin || [];
+  const payoutPoints = dashboard.graphs?.payoutLast7Days || dashboard.graphs?.payOutLast7Days || dashboard.graphs?.payout || [];
+  const graphPayins = Array.isArray(dashboard.graphs?.payinLast7Days) ? dashboard.graphs.payinLast7Days : [];
+  const graphPayouts = Array.isArray(dashboard.graphs?.payoutLast7Days) ? dashboard.graphs.payoutLast7Days : [];
+  const graphDates = [...new Set([...graphPayins, ...graphPayouts].map((point) => point._id || point.date).filter(Boolean))];
+  const byDate = (rows, date) => rows.find((point) => (point._id || point.date) === date);
+  const activity = graphDates.map((date) => ({ date, payin: asNumber(byDate(graphPayins, date)?.amount) || 0, payout: asNumber(byDate(graphPayouts, date)?.amount) || 0 }));
   return {
-    summary: { availableFunds: wallet.availableBalance ?? 0, lockedFunds: wallet.lockedBalance ?? 0, payoutLimit: session?.client?.payoutSettings?.payoutLimit ?? 0, onHold: dashboard.settlementWallet?.lockedBalance ?? 0, todayPayIn: comparison.today?.payin ?? 0, todayPayout: comparison.today?.payout ?? 0 },
-    activity: dashboard.graphs?.payinLast7Days || [],
+    summary: { availableFunds: number(wallet.availableBalance, wallet.available, wallet.availableFunds, wallet.balance), lockedFunds: number(wallet.lockedBalance, wallet.locked, wallet.lockedFunds), payoutLimit, onHold: number(dashboard.settlementWallet?.lockedBalance, dashboard.settlementWallet?.locked, dashboard.onHold, findField(walletResponse, ["onhold", "holdbalance", "lockedbalance"])), todayPayIn: payinRows.length ? payinsToday : number(today.payin, today.payIn, today.payinAmount, today.payInAmount, comparison.payinToday), todayPayout: payoutRows.length ? payoutsToday : number(today.payout, today.payOut, today.payoutAmount, today.payOutAmount, comparison.payoutToday) },
+    activity,
     transactions: (dashboard.recentTransactions || []).map((transaction) => ({ ref: transaction.orderId || transaction._id, type: transaction.type, amount: transaction.amount, status: transaction.status, date: transaction.createdAt })),
   };
 };
@@ -59,31 +163,31 @@ export const removeIp = async (ip) => {
 
 // ----- Logs -----
 export const getPayinLogs = async () => {
-  const response = await fetchPayinHistory(getSession()?.token, { page: 1, limit: 20 });
-  const source = response.payments || response.transactions || response.data || response.history || [];
-  return (Array.isArray(source) ? source : source.items || source.rows || []).map((item, index) => ({
-    ...item, id: item.id || item._id || `payin-${index}`, createdAt: item.createdAt || item.created_at || item.date || item.transactionDate,
+  const response = await getAllPages((params) => fetchPayinHistory(getSession()?.token, params), { page: 1, limit: 100 });
+  return response.rows.map((item, index) => ({
+    ...item, id: item._id || item.id || item.orderId || `payin-${index}`, createdAt: transactionDate(item),
     orderId: item.orderId || item.orderID || item.order_id || item.order || item._id || "—",
-    amount: Number(item.amount ?? item.payinAmount ?? item.paymentAmount ?? item.grossAmount ?? 0),
-    netCredit: Number(item.netCredit ?? item.netAmount ?? item.creditAmount ?? item.settledAmount ?? item.amount ?? 0),
-    utr: item.utr || item.utrNumber || item.utrReference || item.transactionId || item.reference,
-    status: item.status || item.paymentStatus || item.transactionStatus || "pending",
+    amount: asNumber(item.amount),
+    charge: asNumber(item.charge),
+    commission: asNumber(item.agentCommission),
+    netCredit: asNumber(item.netAmount),
+    utr: item.utr,
+    status: normalizeStatus(item.status),
   }));
 };
 
 export const getPayoutLogs = async () => {
-  const response = await fetchPayoutHistory(getSession()?.token);
-  const source = response.payments || response.payouts || response.data || response.history || [];
-  return (Array.isArray(source) ? source : source.items || source.rows || []).map((item, index) => {
+  const response = await getAllPages((params) => fetchPayoutHistory(getSession()?.token, params), { page: 1, limit: 100 });
+  return response.rows.map((item, index) => {
     const bank = item.bankAccount || item.bankDetails || item.bank || item.beneficiaryDetails || item.beneficiary || item.account || {};
-    return { ...item, id: item.id || item._id || `payout-${index}`, createdAt: item.createdAt || item.created_at || item.date || item.transactionDate,
+    return { ...item, id: item._id || item.id || item.orderId || `payout-${index}`, createdAt: transactionDate(item),
       orderId: item.orderId || item.orderID || item.order_id || item.payoutId || item.reference || item._id || "—",
       beneficiaryName: item.beneficiaryName || item.beneficiary_name || item.accountHolderName || item.name || bank.accountHolderName || bank.name || "—",
       bankName: item.bankName || item.beneficiaryBankName || item.institution || bank.bankName || bank.institution || bank.name || "—",
       accountNumber: item.accountNumber || item.accountNo || item.bankAccountNumber || item.beneficiaryAccountNumber || bank.accountNumber || bank.accountNo || bank.number || "",
       ifsc: item.ifsc || item.ifscCode || item.bankCode || item.routingCode || bank.ifsc || bank.ifscCode || bank.bankCode || "",
-      debitAmount: Number(item.debitAmount ?? item.amount ?? item.payoutAmount ?? item.requestedAmount ?? item.totalAmount ?? item.transferAmount ?? item.debit ?? 0),
-      fee: Number(item.fee ?? item.fees ?? item.feeAmount ?? item.charges ?? item.commission ?? 0), status: item.status || item.payoutStatus || item.transactionStatus || "pending" };
+      debitAmount: asNumber(item.amount ?? item.requestedAmount),
+      fee: asNumber(item.charge ?? item.fee), status: normalizeStatus(item.status) };
   });
 };
 

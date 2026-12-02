@@ -80,17 +80,17 @@ export default function PayoutPage() {
             ) : (
               rows.map((r) => (
                 <tr key={r.id}>
-                  <td className="muted">{formatDateTime(r.createdAt)}</td>
+                  <td><span className="table-date">{formatDateTime(r.createdAt)}</span></td>
                   <td>
                     <div className="bold">{r.beneficiaryName}</div>
-                    <div className="sub-text mono">{r.orderId}</div>
+                    <div className="order-ref mono">{r.orderId}</div>
                   </td>
                   <td>
                     <div>{r.bankName}</div>
                     <div className="sub-text mono">{maskAccount(r.accountNumber)} · {r.ifsc}</div>
                   </td>
-                  <td className="right bold">{formatINR(r.debitAmount)}</td>
-                  <td className="right">{formatINR(r.fee)}</td>
+                  <td className="right bold amount-negative">{r.debitAmount == null ? formatINR(r.debitAmount) : <><span className="amount-sign">−</span>{formatINR(r.debitAmount)}</>}</td>
+                  <td className="right amount-negative">{r.fee == null ? formatINR(r.fee) : <><span className="amount-sign">−</span>{formatINR(r.fee)}</>}</td>
                   <td><StatusPill status={r.status} /></td>
                   <td className="right"><button className="btn-outline small" onClick={() => setSelectedRow(r)}>VIEW</button></td>
                 </tr>

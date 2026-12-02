@@ -1,3 +1,5 @@
 export default function StatusPill({ status }) {
-  return <span className={`pill status-${status.toLowerCase()}`}>{status}</span>;
+  const value = String(status || "unknown").toLowerCase();
+  const label = value.charAt(0).toUpperCase() + value.slice(1);
+  return <span className={`pill status-${value}`}><span className="status-dot" aria-hidden="true" />{label}</span>;
 }
